@@ -592,7 +592,7 @@ export class MusicMain extends SunPanelPageElement {
     const dur = this.duration || c?.duration || 0;
     return html`
       <div class="player">
-        ${c ? this._cover(c.coverArt, 120) : html`<div class="cover ph sm">♪</div>`}
+        ${c ? this._songCover(c, 120) : html`<div class="cover ph sm">♪</div>`}
         <div class="p-info">
           <div class="p-title">${c ? c.title : '还没有在播放'}</div>
           <div class="p-artist">${c ? c.artist : '从上面的专辑里选一首'}</div>
