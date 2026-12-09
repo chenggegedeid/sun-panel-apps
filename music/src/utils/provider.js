@@ -67,7 +67,11 @@ const subsonic = {
   },
 
   play: (server, song) => Promise.resolve(streamUrl(server, song.id)),
-  cover: (server, song, size = 300) => coverUrl(server, song?.cover || '', size),
+  cover: (server, song, size = 300) => coverUrl(
+    server,
+    song?.cover || song?.coverArt || song?.albumId || '',
+    size,
+  ),
 
   async lyrics(server, song) {
     const r = await subsonicLyrics(server, song?.raw || song);
