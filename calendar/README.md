@@ -131,6 +131,9 @@ build/make-icon.mjs      # 图标生成脚本（纯 Node 手写 PNG，可改色�
 登录时读账号里的，公开模式读本机的，保存提示「已保存到本机」。
 公开模式的改动只对当前这台浏览器生效，不跨设备，也不写进面板数据库。
 
+本机那份存在 `localStorage` 的 `sp:calendar:` 前缀下，只读写自己的键，不碰其他微应用的数据。
+事件列表属于个人日程，**共用同一台电脑时不要在公开模式下保存**，否则同一浏览器的下一位访客也能看到。
+
 ## 来源
 
 基于 Sun-Panel 官方模板（[microapp-hello-world](https://github.com/Sun-Panel/microapp-hello-world)）开发，公共构建脚本与模板保持同步，见[开发指南](../docs/开发指南.md)。

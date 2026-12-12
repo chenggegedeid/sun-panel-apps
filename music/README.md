@@ -263,7 +263,12 @@ build/make-icon.mjs      # 图标生成（纯 Node 手写 PNG，可出多种方�
 
 应用商店静态扫描会对 `main.js` 提示 `innerHTML` 与 `fetch`。两者的来源、必要性和风险判断写在这里：[安全说明](../docs/SECURITY.md)。
 
-简要结论：`fetch` 只访问用户自己填写的音乐服务器（`credentials: 'omit'`，不带 Cookie）；`innerHTML` 来自 lit-html 的模板解析，输入是编译期静态字符串。全包无 `eval`、`document.write`、`localStorage`、第三方域名。
+简要结论：产物里唯一的 `fetch` 来自 SDK 加载语言包（应用自身的接口请求已全部走 `api.network.request`）；
+`innerHTML` 来自 lit-html 的模板解析，输入是编译期静态字符串；`localStorage` 只有 1 处，
+只读写自己前缀（`sp:music:`）下的配置快照，不访问其他微应用的任何数据。全包无 `eval`、`document.write`、第三方域名。
+
+本机快照是公开模式的必要代价：面板不允许未登录状态读写数据节点，没有它，退出登录后服务器地址与账号就会整片消失。
+快照里含服务器密码（公开模式要能直接播歌就得有），**共用电脑请不要在公开模式下保存配置**。详见[安全说明](../docs/SECURITY.md)。
 
 ---
 
