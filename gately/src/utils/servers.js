@@ -82,14 +82,15 @@ export function migrateConn(conn) {
 }
 
 /**
- * 从数据节点读出完整配置。
+ * 从存储层读出完整配置（登录态读云端，公开模式读本机缓存）。
  * 返回 { servers, settings, defaultId, migrated }，migrated 为真说明是旧版迁移来的。
  */
-export async function readConfig(dn) {
-  if (!dn?.getByKeys) return { servers: [], settings: null, defaultId: '', migrated: false };
+export async function readConfig(db) {
+  if (!db?.readMany) return { servers: [], settings: null, defaultId: '', migrated: false };
   let raw = {};
   try {
-    raw = (await dn.getByKeys(NODE, [KEY_SERVERS, KEY_SETTINGS, KEY_CONN])) || {};
+    const { values } = await db.readMany([KEY_SERVERS, KEY_SETTINGS, KEY_CONN]);
+    raw = values || {};
   } catch {
     return { servers: [], settings: null, defaultId: '', migrated: false };
   }
@@ -106,30 +107,27 @@ export async function readConfig(dn) {
   return { servers, settings, defaultId, migrated };
 }
 
-/** 保存清单（同时清掉旧版 conn 键，避免下次又迁移一遍） */
-export async function writeServers(dn, servers) {
-  if (!dn?.setByKeys) return;
-  await dn.setByKeys(NODE, { [KEY_SERVERS]: servers });
-  try {
-    await dn.delByKey?.(NODE, KEY_CONN);
-  } catch {
-    /* 老版本没有 delByKey，留着也不影响：有 servers 就不会再迁移 */
-  }
+/**
+ * 一次写全：服务器清单 + 外观设置 + 这张卡片的绑定。
+ * 返回 writeMany 的结果，synced=false 表示当前是公开模式（只写进了本机）。
+ */
+export async function writeConfig(db, { servers, settings, widgetId, cardServerId } = {}) {
+  if (!db?.writeMany) return { synced: false };
+  const payload = { [KEY_SERVERS]: servers };
+  if (settings) payload[KEY_SETTINGS] = settings;
+  if (widgetId) payload[widgetKey(widgetId)] = { serverId: cardServerId || '' };
+  const res = await db.writeMany(payload);
+  // 迁移完成后清掉旧版 conn 键，免得下次又从旧数据里回填
+  if (res?.synced) await db.remove?.(KEY_CONN);
+  return res;
 }
 
 /** 读某张卡片的覆盖项 */
-export async function readWidgetConfig(dn, widgetId) {
-  if (!dn?.getByKey || !widgetId) return null;
-  try {
-    return (await dn.getByKey(NODE, widgetKey(widgetId))) || null;
-  } catch {
-    return null;
-  }
-}
-
-export async function writeWidgetConfig(dn, widgetId, patch) {
-  if (!dn?.setByKey || !widgetId) return;
-  await dn.setByKey(NODE, widgetKey(widgetId), patch);
+export async function readWidgetConfig(db, widgetId) {
+  if (!db?.readMany || !widgetId) return null;
+  const key = widgetKey(widgetId);
+  const { values } = await db.readMany([key]);
+  return values?.[key] || null;
 }
 
 /** 配置保存后广播一次：同文档里的卡片收到就重读，不用重开窗口 */

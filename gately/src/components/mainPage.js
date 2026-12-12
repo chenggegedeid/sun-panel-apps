@@ -3,6 +3,7 @@ import { html, svg, css, nothing } from 'lit';
 import { gateway, emptySnap } from '../utils/gateway.js';
 import { setRequestAdapter, normalizeHost } from '../utils/api.js';
 import { readConfig, serverLabel, serverHost, CONFIG_EVENT } from '../utils/servers.js';
+import { createStore } from '../utils/store.js';
 import { parseCertPem, certTitle } from '../utils/x509.js';
 import {
   fmtNum, fmtBytes, fmtBps, fmtDuration, fmtAgo, fmtClock, fmtDateTime, fmtPct, daysLeft, clamp, niceTop,
@@ -85,6 +86,7 @@ export class GatelyMain extends SunPanelPageElement {
     this._detachers = [];
     // 每台各存一份页面数据，切回来不用重新等
     this._caches = {};
+    this.db = null;
   }
 
   get base() {
@@ -99,13 +101,13 @@ export class GatelyMain extends SunPanelPageElement {
     const net = this.spCtx?.api?.network;
     if (net?.request) setRequestAdapter((opts) => net.request(opts));
     gateway.setTimerApi(this.spCtx?.api?.timer);
+    this.db = createStore(this.spCtx, { node: 'gately', prefix: 'sp:gately:' });
 
     // 从某张卡片点进来时，直接打开它盯着的那台
     const want = String(param?.customParam?.serverId || '');
 
     try {
-      const dn = this.spCtx?.api?.dataNode?.user;
-      const conf = await readConfig(dn);
+      const conf = await readConfig(this.db);
       gateway.sync(conf.servers, { interval: conf.settings?.refresh, defaultId: conf.defaultId });
       this.servers = gateway.list();
       this._attachAll();
@@ -165,8 +167,7 @@ export class GatelyMain extends SunPanelPageElement {
     // 记下当前这台是谁：地址或令牌换了，旧机器的证书/封禁/日志都得作废
     const before = this.store ? `${this.store.server.host}|${this.store.server.token}` : '';
     try {
-      const dn = this.spCtx?.api?.dataNode?.user;
-      const conf = await readConfig(dn);
+      const conf = await readConfig(this.db);
       gateway.sync(conf.servers, { interval: conf.settings?.refresh, defaultId: conf.defaultId });
       this.servers = gateway.list();
       this._attachAll();

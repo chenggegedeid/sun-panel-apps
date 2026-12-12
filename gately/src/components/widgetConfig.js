@@ -4,9 +4,9 @@ import { resolveConfig, METRICS, DEFAULT_CONFIG } from '../utils/theme.js';
 import { gateway } from '../utils/gateway.js';
 import { setRequestAdapter, createClient, normalizeHost, hostOf, probe } from '../utils/api.js';
 import {
-  readConfig, writeServers, writeWidgetConfig, normalizeServers, newId, serverLabel, emitConfigSaved,
-  KEY_SETTINGS, NODE,
+  readConfig, writeConfig, readWidgetConfig, normalizeServers, newId, serverLabel, emitConfigSaved,
 } from '../utils/servers.js';
+import { createStore } from '../utils/store.js';
 
 const PROBES = [
   { key: 'status', label: '系统状态 status:read', run: (c) => c.status() },
@@ -73,6 +73,7 @@ export class GatelyConfig extends SunPanelPageElement {
     this.migrated = false;
     this.pendingDel = '';
     this.diag = null;
+    this.db = null;
   }
 
   _bindNetwork() {
@@ -87,10 +88,10 @@ export class GatelyConfig extends SunPanelPageElement {
     const cp = param?.customParam || {};
     this.widgetId = String(cp.widgetId || param?.widgetInfo?.widgetId || '');
     this.cardServerId = String(cp.serverId || '');
+    this.db = createStore(this.spCtx, { node: 'gately', prefix: 'sp:gately:' });
 
-    const dn = this.spCtx?.api?.dataNode?.user;
     try {
-      const conf = await readConfig(dn);
+      const conf = await readConfig(this.db);
       this.servers = conf.servers.length ? conf.servers.map((s) => ({ ...s })) : [];
       this.migrated = conf.migrated;
       this.defaultServerId = conf.defaultId;
@@ -109,7 +110,7 @@ export class GatelyConfig extends SunPanelPageElement {
         this.interval = c.refresh;
       }
       if (this.widgetId) {
-        const mine = await dn?.getByKey?.(NODE, `widget:${this.widgetId}`);
+        const mine = await readWidgetConfig(this.db, this.widgetId);
         if (mine?.serverId) this.cardServerId = String(mine.serverId);
       }
     } catch {
@@ -288,27 +289,26 @@ export class GatelyConfig extends SunPanelPageElement {
       defaultServerId: defaultId,
     };
     try {
-      const dn = this.spCtx?.api?.dataNode?.user;
-      await writeServers(dn, list);
-      await dn?.setByKey?.(NODE, KEY_SETTINGS, settings);
-      if (this.widgetId) {
-        // 卡片绑的那台被删了就退回「跟随默认」，别留一个指向空气的 id
-        const cardId = list.some((s) => s.id === this.cardServerId) ? String(this.cardServerId) : '';
-        await writeWidgetConfig(dn, this.widgetId, { serverId: cardId });
-        this.cardServerId = cardId;
-      }
+      const cardId = list.some((s) => s.id === this.cardServerId) ? String(this.cardServerId) : '';
+      // 清单 + 外观 + 卡片绑定一次写完；公开模式会自动落到本机，synced 告诉你有没有进云端
+      const res = await writeConfig(this.db, {
+        servers: list,
+        settings,
+        widgetId: this.widgetId,
+        cardServerId: cardId,
+      });
+      if (this.widgetId) this.cardServerId = cardId;
       // 立刻反映到卡片，不用等下次打开
       gateway.sync(list, { interval: settings.refresh, defaultId });
       this.servers = list.map((s) => ({ ...s }));
       this.defaultServerId = defaultId;
       this.migrated = false;
       emitConfigSaved({ widgetId: this.widgetId });
-      this._say(
+      const base =
         merged > 0
           ? `已保存 ${list.length} 台（${merged} 台地址重复，已合并）`
-          : `已保存 ${list.length} 台，卡片会立刻按新配置刷新`,
-        'ok',
-      );
+          : `已保存 ${list.length} 台，卡片会立刻按新配置刷新`;
+      this._say(res.synced ? base : `${base}｜当前是公开模式，只存在这台设备`, 'ok');
     } catch (e) {
       this._say(`保存失败：${e?.message || e}`, 'err');
     }

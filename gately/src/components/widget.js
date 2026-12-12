@@ -4,6 +4,7 @@ import { buildTheme, resolveConfig, METRICS } from '../utils/theme.js';
 import { gateway, emptySnap } from '../utils/gateway.js';
 import { setRequestAdapter } from '../utils/api.js';
 import { readConfig, readWidgetConfig, serverLabel, CONFIG_EVENT } from '../utils/servers.js';
+import { createStore } from '../utils/store.js';
 import { fmtNum, fmtBps, fmtPct, clamp, niceTop } from '../utils/format.js';
 
 const COLOR = Object.fromEntries(METRICS.map((m) => [m.key, m.color]));
@@ -41,6 +42,7 @@ export class GatelyWidget extends SunPanelWidgetElement {
     this.ready = false;
     this._unsub = null;
     this._detach = null;
+    this.db = null;
   }
 
   get cfg() {
@@ -59,6 +61,7 @@ export class GatelyWidget extends SunPanelWidgetElement {
 
   onInitialized() {
     this._bindNetwork();
+    this.db = createStore(this.spCtx, { node: 'gately', prefix: 'sp:gately:' });
     this._load();
     // 设置页保存后会广播，卡片自己重读一遍绑定关系
     this._onSaved = () => this._load();
@@ -98,11 +101,11 @@ export class GatelyWidget extends SunPanelWidgetElement {
    * 每次 widgetInfo 变化都会重跑（卡片设置里改了它看哪台机器）。
    */
   async _load() {
-    const dn = this.spCtx?.api?.dataNode?.user;
+    const db = this.db || createStore(this.spCtx, { node: 'gately', prefix: 'sp:gately:' });
     try {
       const [conf, mine] = await Promise.all([
-        readConfig(dn),
-        readWidgetConfig(dn, this.widgetId),
+        readConfig(db),
+        readWidgetConfig(db, this.widgetId),
       ]);
       gateway.sync(conf.servers, {
         interval: conf.settings?.refresh,
