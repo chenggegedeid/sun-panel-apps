@@ -5,6 +5,10 @@ import { normalizeServers, normalizeBase, ping, uid, hostOf, SubsonicError,
   setRequestAdapter,
 } from '../utils/subsonic.js';
 import { PROVIDERS, pingServer, providerMeta } from '../utils/provider.js';
+import { createStore } from '../utils/store.js';
+
+/** 保存后广播：卡片与已打开的主窗口收到就重读 */
+const CONFIG_EVENT = 'music:config-saved';
 
 const BG_MODES = [
   { value: 'transparent', label: '完全透明', desc: '不画底色，直接透出壁纸' },
@@ -64,6 +68,7 @@ export class MusicConfig extends SunPanelPageElement {
     this.saving = false;
     this.toast = '';
     this.loading = true;
+    this._db = null;
   }
 
   _bindNetwork() {
@@ -73,6 +78,7 @@ export class MusicConfig extends SunPanelPageElement {
 
   onInitialized({ widgetInfo } = {}) {
     this._bindNetwork();
+    this._db = createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
     const cfg = resolveConfig(widgetInfo?.config);
     this.bgMode = cfg.bgMode;
     this.bgColor = cfg.bgColor;
@@ -87,15 +93,11 @@ export class MusicConfig extends SunPanelPageElement {
   }
 
   async _load() {
-    try {
-      const dn = this.spCtx?.api?.dataNode?.user;
-      const list = await dn?.getByKey('music', 'servers');
-      const active = await dn?.getByKey('music', 'activeId');
-      this.servers = normalizeServers(list);
-      this.activeId = active || this.servers.find((s) => s.default)?.id || this.servers[0]?.id || '';
-    } catch {
-      this.servers = [];
-    }
+    const db = this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+    const { values } = await db.readMany(['servers', 'activeId']);
+    this.servers = normalizeServers(values.servers);
+    this.activeId =
+      values.activeId || this.servers.find((s) => s.default)?.id || this.servers[0]?.id || '';
     this.loading = false;
   }
 
@@ -189,11 +191,16 @@ export class MusicConfig extends SunPanelPageElement {
         activeId: this.activeId || clean[0]?.id || '',
       };
 
-      const dn = this.spCtx?.api?.dataNode?.user;
-      await dn?.setByKey('music', 'servers', clean);
-      await dn?.setByKey('music', 'activeId', settings.activeId);
-      // 外观优先存数据节点：卡片会优先读这里，不依赖 widget.save 是否成功
-      await dn?.setByKey('music', 'settings', settings);
+      // 存配置：登录态双写（云端 + 本机），公开模式只落本机。
+      // 写入不再抛错，saveResult.synced 说明云端是否真的写进去了。
+      const saveResult = await (
+        this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' })
+      ).writeMany({
+        servers: clean,
+        activeId: settings.activeId,
+        // 外观也存一份：卡片会优先读这里，不依赖 widget.save 是否成功
+        settings,
+      });
 
       let widgetSaved = true;
       try {
@@ -208,7 +215,20 @@ export class MusicConfig extends SunPanelPageElement {
         widgetSaved = false;
       }
 
-      this._notify(widgetSaved ? '已保存' : '已保存（外观存在应用数据里）');
+      // 通知同文档里已经挂载的卡片 / 主窗口立刻重读
+      try {
+        window.dispatchEvent(new CustomEvent(CONFIG_EVENT));
+      } catch {
+        /* ignore */
+      }
+
+      let msg;
+      if (saveResult.synced) {
+        msg = widgetSaved ? '已保存' : '已保存（外观存在应用数据里）';
+      } else {
+        msg = '已保存到本机（公开模式不写账号数据，换设备需重设）';
+      }
+      this._notify(msg);
       setTimeout(() => this.spCtx?.api?.window?.close?.(), 500);
     } catch (e) {
       this._notify(`保存失败：${e?.message || e}`);

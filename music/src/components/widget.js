@@ -6,6 +6,10 @@ import { normalizeServers, activeServer, fmtTime,
 } from '../utils/subsonic.js';
 import { coverFor } from '../utils/provider.js';
 import { player } from '../utils/player.js';
+import { createStore } from '../utils/store.js';
+
+/** 设置页保存后广播：卡片收到就重读，公开模式（云端写不进去）也能立刻生效 */
+const CONFIG_EVENT = 'music:config-saved';
 
 export class MusicWidget extends SunPanelWidgetElement {
   static properties = {
@@ -25,6 +29,8 @@ export class MusicWidget extends SunPanelWidgetElement {
     this.ready = false;
     this.ps = player.snapshot();
     this._unsub = null;
+    this._db = null;
+    this._onSaved = null;
   }
 
   get cfg() {
@@ -42,11 +48,18 @@ export class MusicWidget extends SunPanelWidgetElement {
 
   onInitialized() {
     this._bindNetwork();
+    this._db = createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
     this._load();
     this._unsub = player.subscribe((snap) => {
       this.ps = snap;
       this.requestUpdate();
     });
+    this._onSaved = () => this._load();
+    try {
+      window.addEventListener(CONFIG_EVENT, this._onSaved);
+    } catch {
+      /* 非浏览器环境 */
+    }
   }
 
   onWidgetInfoChanged() {
@@ -57,20 +70,19 @@ export class MusicWidget extends SunPanelWidgetElement {
   onDisconnected() {
     this._unsub?.();
     this._unsub = null;
+    try {
+      window.removeEventListener(CONFIG_EVENT, this._onSaved);
+    } catch {
+      /* ignore */
+    }
   }
 
   async _load() {
-    try {
-      const dn = this.spCtx?.api?.dataNode?.user;
-      const list = await dn?.getByKey('music', 'servers');
-      const active = await dn?.getByKey('music', 'activeId');
-      const settings = await dn?.getByKey('music', 'settings');
-      this.servers = normalizeServers(list);
-      this.activeId = active || '';
-      if (settings) this.settings = settings;
-    } catch {
-      this.servers = [];
-    }
+    const db = this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+    const { values } = await db.readMany(['servers', 'activeId', 'settings']);
+    this.servers = normalizeServers(values.servers);
+    this.activeId = values.activeId || '';
+    if (values.settings) this.settings = values.settings;
     this.ready = true;
     const s = this.server;
     if (s) player.setServer(s);

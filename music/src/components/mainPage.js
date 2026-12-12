@@ -16,6 +16,10 @@ import {
   coverFor,
 } from '../utils/provider.js';
 import { player } from '../utils/player.js';
+import { createStore } from '../utils/store.js';
+
+/** 设置页保存后广播 */
+const CONFIG_EVENT = 'music:config-saved';
 
 export class MusicMain extends SunPanelPageElement {
   static properties = {
@@ -64,6 +68,8 @@ export class MusicMain extends SunPanelPageElement {
     this.dragging = false;
     this.dragValue = null;
     this._badCovers = new Set();
+    this._db = null;
+    this._onSaved = null;
   }
 
   _shownProgress() {
@@ -82,33 +88,34 @@ export class MusicMain extends SunPanelPageElement {
 
   async onInitialized({ customParam } = {}) {
     this._bindNetwork();
-    try {
-      const dn = this.spCtx?.api?.dataNode?.user;
-      const list = await dn?.getByKey('music', 'servers');
-      const active = await dn?.getByKey('music', 'activeId');
-      this.servers = normalizeServers(list);
-      const want = customParam?.serverId;
-      this.activeId =
-        (want && this.servers.some((s) => s.id === want) ? want : '') ||
-        active ||
-        this.servers.find((s) => s.default)?.id ||
-        this.servers[0]?.id ||
-        '';
-    } catch {
-      this.servers = [];
+    this._db = createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+    // 一次读齐：服务器清单、当前服务器、播放模式与音量。
+    // 登录态读云端，公开模式自动读本机缓存，不会再因为 not logged in 变空。
+    const { values } = await this._db.readMany(['servers', 'activeId', 'mode', 'volume']);
+    this.servers = normalizeServers(values.servers);
+    const want = customParam?.serverId;
+    this.activeId =
+      (want && this.servers.some((s) => s.id === want) ? want : '') ||
+      values.activeId ||
+      this.servers.find((s) => s.default)?.id ||
+      this.servers[0]?.id ||
+      '';
+    if (values.mode === 'order' || values.mode === 'single' || values.mode === 'shuffle') {
+      player.mode = values.mode;
     }
+    if (typeof values.volume === 'number') player.setVolume(values.volume);
     this.loading = false;
-    // 读回播放模式与音量
+
+    // 设置页保存后（含公开模式存本机）立刻反映到已开着的窗口
+    this._onSaved = () => {
+      this._reloadServers();
+    };
     try {
-      const [m, v] = await Promise.all([
-        this.spCtx?.api?.dataNode?.user?.getByKey('music', 'mode'),
-        this.spCtx?.api?.dataNode?.user?.getByKey('music', 'volume'),
-      ]);
-      if (m === 'order' || m === 'single' || m === 'shuffle') player.mode = m;
-      if (typeof v === 'number') player.setVolume(v);
+      window.addEventListener(CONFIG_EVENT, this._onSaved);
     } catch {
-      /* 没存过就用默认值 */
+      /* 非浏览器环境 */
     }
+
     this._keyHandler = (e) => this._onKey(e);
     window.addEventListener('keydown', this._keyHandler);
 
@@ -218,6 +225,30 @@ export class MusicMain extends SunPanelPageElement {
     this._unsub = null;
     if (this._keyHandler) window.removeEventListener('keydown', this._keyHandler);
     this._keyHandler = null;
+    try {
+      window.removeEventListener(CONFIG_EVENT, this._onSaved);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 设置页保存后重读清单：可能加了台、删了台、改了名字或换了默认 */
+  async _reloadServers() {
+    const db = this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+    const prevId = this.server?.id || '';
+    const { values } = await db.readMany(['servers', 'activeId']);
+    this.servers = normalizeServers(values.servers);
+    const stillHere = this.servers.some((s) => s.id === this.activeId);
+    this.activeId = stillHere ? this.activeId : values.activeId || this.servers[0]?.id || '';
+    if (this.server && this.server.id !== prevId) {
+      // 换了一台服务器：地址、凭据都变了，列表和播放队列要重新对齐
+      const tabs = tabsFor(this.server);
+      if (!tabs.some((t) => t.id === this.tab)) this.tab = tabs[0]?.id || this.tab;
+      player.setServer(this.server);
+      this.album = null;
+      this._loadAlbums();
+    }
+    this.requestUpdate();
   }
 
   _onKey(e) {
@@ -242,13 +273,13 @@ export class MusicMain extends SunPanelPageElement {
 
   _cycleMode() {
     const m = player.cycleMode();
-    this.spCtx?.api?.dataNode?.user?.setByKey('music', 'mode', m).catch(() => {});
+    this._db?.write('mode', m).catch(() => {});
   }
 
   _setVolume(e) {
     const v = Number(e.target.value) / 100;
     player.setVolume(v);
-    this.spCtx?.api?.dataNode?.user?.setByKey('music', 'volume', v).catch(() => {});
+    this._db?.write('volume', v).catch(() => {});
   }
 
   _modeLabel() {
@@ -350,7 +381,7 @@ export class MusicMain extends SunPanelPageElement {
 
   _switch(id) {
     this.activeId = id;
-    this.spCtx?.api?.dataNode?.user?.setByKey('music', 'activeId', id).catch(() => {});
+    this._db?.write('activeId', id).catch(() => {});
     this.album = null;
     this._loadAlbums();
   }
