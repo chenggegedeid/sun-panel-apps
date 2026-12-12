@@ -3,6 +3,10 @@ import { html, css } from 'lit';
 import { buildTheme, resolveConfig } from '../utils/theme.js';
 import { buildTimeline, urgencyColor } from '../utils/events.js';
 import { WEEK_NAMES, getDayLabel, solarToLunar } from '../utils/lunar.js';
+import { createStore } from '../utils/store.js';
+
+/** 设置页保存后广播：卡片收到就重读 */
+const CONFIG_EVENT = 'calendar:config-saved';
 
 export class Widget extends SunPanelWidgetElement {
   static properties = {
@@ -21,6 +25,8 @@ export class Widget extends SunPanelWidgetElement {
     this._events = [];
     this._w = 0;
     this._ro = null;
+    this._db = null;
+    this._onSaved = null;
   }
 
   get cfg() {
@@ -29,7 +35,14 @@ export class Widget extends SunPanelWidgetElement {
   }
 
   onInitialized() {
+    this._db = createStore(this.spCtx, { node: 'events', prefix: 'sp:calendar:' });
     this._load();
+    this._onSaved = () => this._load();
+    try {
+      window.addEventListener(CONFIG_EVENT, this._onSaved);
+    } catch {
+      /* 非浏览器环境 */
+    }
     // 定时器必须走 api.timer，主应用才能在卸载时回收
     this._timer = this.spCtx?.api?.timer?.setInterval(() => {
       const d = new Date();
@@ -60,6 +73,11 @@ export class Widget extends SunPanelWidgetElement {
   }
 
   onDisconnected() {
+    try {
+      window.removeEventListener(CONFIG_EVENT, this._onSaved);
+    } catch {
+      /* ignore */
+    }
     if (this._timer != null) {
       this.spCtx?.api?.timer?.clearInterval(this._timer);
       this._timer = null;
@@ -71,21 +89,12 @@ export class Widget extends SunPanelWidgetElement {
   }
 
   async _load() {
-    try {
-      let list = [];
-      const dn = this.spCtx?.api?.dataNode?.user;
-      if (dn?.getByKey) list = (await dn.getByKey('events', 'list')) || [];
-      else if (dn?.get) list = (await dn.get('events')) || [];
-      this._events = Array.isArray(list) ? list : [];
-      try {
-        const settings = await dn?.getByKey('events', 'settings');
-        if (settings) this._settings = settings;
-      } catch {
-        /* 忽略 */
-      }
-    } catch {
-      this._events = [];
-    }
+    const db = this._db || createStore(this.spCtx, { node: 'events', prefix: 'sp:calendar:' });
+    // 登录态读云端，公开模式读本机缓存：退出登录后事件不会“消失”
+    const { values } = await db.readMany(['list', 'settings']);
+    const list = values.list || [];
+    this._events = Array.isArray(list) ? list : [];
+    if (values.settings) this._settings = values.settings;
     this.loading = false;
     this._compute();
   }

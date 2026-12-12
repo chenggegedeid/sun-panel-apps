@@ -2,6 +2,10 @@ import { html, css } from 'lit';
 import { SunPanelPageElement } from '@sun-panel/micro-app';
 import { WEEK_NAMES, getDayLabel, solarToLunar } from '../utils/lunar.js';
 import { buildTimeline, daysUntil, urgencyColor } from '../utils/events.js';
+import { createStore } from '../utils/store.js';
+
+/** 设置页保存后广播 */
+const CONFIG_EVENT = 'calendar:config-saved';
 
 export class MainPage extends SunPanelPageElement {
   static properties = {
@@ -19,23 +23,35 @@ export class MainPage extends SunPanelPageElement {
     this.timeline = [];
     this.selected = null;
     this.loading = true;
+    this._db = null;
+    this._onSaved = null;
   }
 
   async onInitialized() {
+    this._db = createStore(this.spCtx, { node: 'events', prefix: 'sp:calendar:' });
+    this._onSaved = () => this._load();
+    try {
+      window.addEventListener(CONFIG_EVENT, this._onSaved);
+    } catch {
+      /* 非浏览器环境 */
+    }
     await this._load();
   }
 
   onDisconnected() {
     this._timer && this.spCtx?.api?.timer?.clearInterval(this._timer);
+    try {
+      window.removeEventListener(CONFIG_EVENT, this._onSaved);
+    } catch {
+      /* ignore */
+    }
   }
 
   async _load() {
-    try {
-      const list = (await this.spCtx?.api?.dataNode?.user?.getByKey('events', 'list')) || [];
-      this._events = Array.isArray(list) ? list : [];
-    } catch {
-      this._events = [];
-    }
+    const db = this._db || createStore(this.spCtx, { node: 'events', prefix: 'sp:calendar:' });
+    const { values } = await db.readMany(['list']);
+    const list = values.list || [];
+    this._events = Array.isArray(list) ? list : [];
     this.timeline = buildTimeline({
       events: this._events,
       includeFestivals: true,

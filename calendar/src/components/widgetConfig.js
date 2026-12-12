@@ -3,6 +3,10 @@ import { html, css } from 'lit';
 import { DEFAULT_CONFIG, resolveConfig, hexToRgba } from '../utils/theme.js';
 import { EVENT_TYPES, formatDate, parseDate, nextOccurrence, daysUntil } from '../utils/events.js';
 import { solarToLunar, LUNAR_MONTH_LABELS, LUNAR_DAY_LABELS } from '../utils/lunar.js';
+import { createStore } from '../utils/store.js';
+
+/** 保存后广播：卡片与已打开的主窗口收到就重读 */
+const CONFIG_EVENT = 'calendar:config-saved';
 
 const BG_MODES = [
   { value: 'transparent', label: '完全透明', desc: '不画底色，直接透出壁纸 / 卡片背景' },
@@ -53,9 +57,11 @@ export class WidgetConfig extends SunPanelPageElement {
     this.saving = false;
     this.toast = '';
     this.loading = true;
+    this._db = null;
   }
 
   onInitialized({ widgetInfo } = {}) {
+    this._db = createStore(this.spCtx, { node: 'events', prefix: 'sp:calendar:' });
     const cfg = resolveConfig(widgetInfo?.config);
     this.bgMode = cfg.bgMode;
     this.bgColor = cfg.bgColor;
@@ -71,12 +77,10 @@ export class WidgetConfig extends SunPanelPageElement {
   }
 
   async _loadEvents() {
-    try {
-      const list = (await this.spCtx?.api?.dataNode?.user?.getByKey('events', 'list')) || [];
-      this.events = Array.isArray(list) ? list.map((e) => ({ ...e })) : [];
-    } catch {
-      this.events = [];
-    }
+    const db = this._db || createStore(this.spCtx, { node: 'events', prefix: 'sp:calendar:' });
+    const { values } = await db.readMany(['list']);
+    const list = values.list || [];
+    this.events = Array.isArray(list) ? list.map((e) => ({ ...e })) : [];
     this.loading = false;
   }
 
@@ -160,8 +164,6 @@ export class WidgetConfig extends SunPanelPageElement {
             emoji: e.emoji || EVENT_TYPES[e.type]?.emoji || '📌',
           };
         });
-      await this.spCtx?.api?.dataNode?.user?.setByKey('events', 'list', clean);
-
       // 卡片配置 + 关键一步：把宿主卡片背景也设为透明
       const settings = {
         bgMode: this.bgMode,
@@ -176,8 +178,10 @@ export class WidgetConfig extends SunPanelPageElement {
         textShadow: !!this.textShadow,
       };
 
-      // 兜底：外观也存进数据节点，widget.save 失败时卡片仍能读到
-      await this.spCtx?.api?.dataNode?.user?.setByKey('events', 'settings', settings);
+      // 存配置：登录态双写（云端 + 本机），公开模式只落本机；写入不再抛错
+      const saveResult = await (
+        this._db || createStore(this.spCtx, { node: 'events', prefix: 'sp:calendar:' })
+      ).writeMany({ list: clean, settings });
 
       let widgetSaved = true;
       try {
@@ -192,7 +196,20 @@ export class WidgetConfig extends SunPanelPageElement {
         widgetSaved = false;
       }
 
-      this._notify(widgetSaved ? '已保存' : '已保存（外观存在应用数据里）');
+      // 通知同文档里已经挂载的卡片 / 主窗口立刻重读
+      try {
+        window.dispatchEvent(new CustomEvent(CONFIG_EVENT));
+      } catch {
+        /* ignore */
+      }
+
+      let msg;
+      if (saveResult.synced) {
+        msg = widgetSaved ? '已保存' : '已保存（外观存在应用数据里）';
+      } else {
+        msg = '已保存到本机（公开模式不写账号数据，换设备需重设）';
+      }
+      this._notify(msg);
       setTimeout(() => this.spCtx?.api?.window?.close?.(), 380);
     } catch (e) {
       this._notify(`保存失败：${e?.message || e}`);
