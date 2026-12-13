@@ -6,7 +6,7 @@ import { normalizeServers, activeServer, fmtTime,
 } from '../utils/subsonic.js';
 import { coverFor } from '../utils/provider.js';
 import { player } from '../utils/player.js';
-import { createStore } from '../utils/store.js';
+import { createStore, applySecretPolicy } from '../utils/store.js';
 
 /** 设置页保存后广播：卡片收到就重读，公开模式（云端写不进去）也能立刻生效 */
 const CONFIG_EVENT = 'music:config-saved';
@@ -79,13 +79,20 @@ export class MusicWidget extends SunPanelWidgetElement {
 
   async _load() {
     const db = this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+    // 先读设置拿到「本机保存密码」开关，再读清单，避免快照先把密码写进去
+    const first = await db.readMany(['settings']);
+    applySecretPolicy(db, first.values.settings || null, {
+      flag: 'savePassword',
+      fields: ['password'],
+    });
     const { values } = await db.readMany(['servers', 'activeId', 'settings']);
     this.servers = normalizeServers(values.servers);
     this.activeId = values.activeId || '';
     if (values.settings) this.settings = values.settings;
     this.ready = true;
     const s = this.server;
-    if (s) player.setServer(s);
+    // 公开模式且本机没存密码：不切播放器，避免发出必然 401 的请求
+    if (s && !(this._db?.guest && !s.password)) player.setServer(s);
     this.ps = player.snapshot();
   }
 
@@ -110,6 +117,15 @@ export class MusicWidget extends SunPanelWidgetElement {
   _prev(e) {
     e?.stopPropagation();
     player.prev();
+  }
+
+  /** 直接开设置页：公开模式缺密码时，进播放器也播不了，不用绕一圈 */
+  _openConfig() {
+    this.spCtx?.api?.window?.open?.({
+      componentName: 'music-config',
+      title: '音乐设置',
+      windowConfig: { width: 760, height: 720, resize: true },
+    });
   }
 
   _open() {
@@ -445,6 +461,12 @@ export class MusicWidget extends SunPanelWidgetElement {
     if (!this.server) {
       return html`<div class="container" style="${containerStyle}" @click=${() => this._open()}>
         <div class="empty">还没有添加服务器<span>点这里配置</span></div>
+      </div>`;
+    }
+    // 关掉了「本机保存密码」：公开模式没有密码，卡片直接说清楚，别显示成连接失败
+    if (!this.server.password && this._db?.guest) {
+      return html`<div class="container" style="${containerStyle}" @click=${() => this._openConfig()}>
+        <div class="empty">这台设备没存密码<span>点这里补填</span></div>
       </div>`;
     }
 

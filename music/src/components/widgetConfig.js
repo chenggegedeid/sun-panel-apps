@@ -5,7 +5,7 @@ import { normalizeServers, normalizeBase, ping, uid, hostOf, SubsonicError,
   setRequestAdapter,
 } from '../utils/subsonic.js';
 import { PROVIDERS, pingServer, providerMeta } from '../utils/provider.js';
-import { createStore } from '../utils/store.js';
+import { createStore, applySecretPolicy } from '../utils/store.js';
 
 /** 保存后广播：卡片与已打开的主窗口收到就重读 */
 const CONFIG_EVENT = 'music:config-saved';
@@ -45,6 +45,7 @@ export class MusicConfig extends SunPanelPageElement {
     accent: { state: true },
     showName: { state: true },
     showStatus: { state: true },
+    savePassword: { state: true },
     testResult: { state: true },
     saving: { state: true },
     toast: { state: true },
@@ -64,6 +65,7 @@ export class MusicConfig extends SunPanelPageElement {
     this.accent = DEFAULT_CONFIG.accent;
     this.showName = DEFAULT_CONFIG.showName;
     this.showStatus = DEFAULT_CONFIG.showStatus;
+    this.savePassword = true;
     this.testResult = {};
     this.saving = false;
     this.toast = '';
@@ -94,6 +96,12 @@ export class MusicConfig extends SunPanelPageElement {
 
   async _load() {
     const db = this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+    // 先读设置：「本机保存密码」这个开关决定了下面读清单时写的快照带不带密码，
+    // 所以不能和清单挤在同一批里读。多一次读，换掉「先存了密码再抹掉」的中间态。
+    const first = await db.readMany(['settings']);
+    const stored = first.values.settings || null;
+    this.savePassword = stored ? stored.savePassword !== false : true;
+    applySecretPolicy(db, stored, { flag: 'savePassword', fields: ['password'] });
     const { values } = await db.readMany(['servers', 'activeId']);
     this.servers = normalizeServers(values.servers);
     this.activeId =
@@ -188,14 +196,18 @@ export class MusicConfig extends SunPanelPageElement {
         accent: this.accent,
         showName: !!this.showName,
         showStatus: !!this.showStatus,
+        // 关掉之后，写本机前会把密码清空（云端照旧存完整的）
+        savePassword: this.savePassword !== false,
         activeId: this.activeId || clean[0]?.id || '',
       };
 
+      const db = this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+      // 这次保存本身也要遵守开关：先摆好策略，再写
+      applySecretPolicy(db, settings, { flag: 'savePassword', fields: ['password'] });
+
       // 存配置：登录态双写（云端 + 本机），公开模式只落本机。
-      // 写入不再抛错，saveResult.synced 说明云端是否真的写进去了。
-      const saveResult = await (
-        this._db || createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' })
-      ).writeMany({
+      // 写入不再抛错，saveResult 说明云端是否真的写进去了。
+      const saveResult = await db.writeMany({
         servers: clean,
         activeId: settings.activeId,
         // 外观也存一份：卡片会优先读这里，不依赖 widget.save 是否成功
@@ -222,11 +234,23 @@ export class MusicConfig extends SunPanelPageElement {
         /* ignore */
       }
 
+      const noLocalPw = this.savePassword === false;
       let msg;
       if (saveResult.synced) {
-        msg = widgetSaved ? '已保存' : '已保存（外观存在应用数据里）';
+        msg = widgetSaved
+          ? noLocalPw
+            ? '已保存（这台设备不留密码）'
+            : '已保存'
+          : '已保存（外观存在应用数据里）';
+      } else if (saveResult.reason === 'error') {
+        // 登录着但云端真的写失败了：别说成「公开模式」，不然用户以为换设备也能同步
+        msg = '已保存到本机，账号数据没同步上，稍后再点一次保存';
+      } else if (saveResult.reason === 'unavailable') {
+        msg = '已保存到本机（面板不支持数据节点，配置只在这台设备）';
       } else {
-        msg = '已保存到本机（公开模式不写账号数据，换设备需重设）';
+        msg = noLocalPw
+          ? '已保存到本机，但密码没存（公开模式需要重填一次）'
+          : '已保存到本机（公开模式不写账号数据，换设备需重设）';
       }
       this._notify(msg);
       setTimeout(() => this.spCtx?.api?.window?.close?.(), 500);
@@ -462,6 +486,25 @@ export class MusicConfig extends SunPanelPageElement {
             <input type="checkbox" .checked=${this.showStatus} @change=${(e) => (this.showStatus = e.target.checked)} />
             <span>显示连接状态（每分钟探测一次）</span>
           </label>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>本机保存</h2>
+            <span class="hint">公开模式（未登录）要用到它</span>
+          </div>
+          <label class="switch">
+            <input
+              type="checkbox"
+              .checked=${this.savePassword}
+              @change=${(e) => (this.savePassword = e.target.checked)}
+            />
+            <span>把服务器密码存进这台浏览器</span>
+          </label>
+          <p class="muted">
+            面板不允许未登录时读账号数据，公开模式只能靠这台浏览器里的配置，所以要放一份密码。
+            关掉后，公开模式下会提示「密码未保存」，需要在设置里重填一次才能播。公共电脑建议关掉。
+          </p>
         </section>
 
         <footer class="foot">

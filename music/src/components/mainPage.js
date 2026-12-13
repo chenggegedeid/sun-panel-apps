@@ -16,7 +16,7 @@ import {
   coverFor,
 } from '../utils/provider.js';
 import { player } from '../utils/player.js';
-import { createStore } from '../utils/store.js';
+import { createStore, applySecretPolicy } from '../utils/store.js';
 
 /** 设置页保存后广播 */
 const CONFIG_EVENT = 'music:config-saved';
@@ -89,6 +89,12 @@ export class MusicMain extends SunPanelPageElement {
   async onInitialized({ customParam } = {}) {
     this._bindNetwork();
     this._db = createStore(this.spCtx, { node: 'music', prefix: 'sp:music:' });
+    // 先读设置拿到「本机保存密码」开关，再读清单：否则第一次读的快照会先把密码写进本机
+    const first = await this._db.readMany(['settings']);
+    applySecretPolicy(this._db, first.values.settings || null, {
+      flag: 'savePassword',
+      fields: ['password'],
+    });
     // 一次读齐：服务器清单、当前服务器、播放模式与音量。
     // 登录态读云端，公开模式自动读本机缓存，不会再因为 not logged in 变空。
     const { values } = await this._db.readMany(['servers', 'activeId', 'mode', 'volume']);
@@ -119,7 +125,9 @@ export class MusicMain extends SunPanelPageElement {
     this._keyHandler = (e) => this._onKey(e);
     window.addEventListener('keydown', this._keyHandler);
 
-    if (this.server) {
+    // 公开模式 + 本机没存密码：连也连不上，别发这次必然 401 的请求，界面直接给提示
+    const noCredential = this._db?.guest && this.server && !this.server.password;
+    if (this.server && !noCredential) {
       // 服务类型不同，可用的列表标签也不同，先对齐到第一个
       const tabs = tabsFor(this.server);
       if (!tabs.some((t) => t.id === this.tab)) this.tab = tabs[0]?.id || this.tab;
@@ -710,6 +718,22 @@ export class MusicMain extends SunPanelPageElement {
           <div class="box">
             <div class="t">还没有配置音乐服务器</div>
             <div class="d">支持 Navidrome、Gonic、Airsonic、Jellyfin（Subsonic 接口）</div>
+            <button class="primary" @click=${() => this._openSettings()}>去配置</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // 设置里关掉了「本机保存密码」：公开模式读不到密码，别让它变成一句「用户名或密码不对」
+    if (!this.server.password && this._db?.guest) {
+      return html`
+        <div class="wrap center">
+          <div class="box">
+            <div class="t">这台设备上没有密码</div>
+            <div class="d">
+              设置里关掉了「把服务器密码存进这台浏览器」，未登录访问时就带不上密码。
+              点下面补填一次，或重新打开那个开关。
+            </div>
             <button class="primary" @click=${() => this._openSettings()}>去配置</button>
           </div>
         </div>
