@@ -8,6 +8,7 @@
  */
 
 import { normalizeHost, hostOf } from './api.js';
+import { applySecretPolicy } from './store.js';
 
 export const NODE = 'gately';
 export const KEY_SERVERS = 'servers';
@@ -89,6 +90,13 @@ export async function readConfig(db) {
   if (!db?.readMany) return { servers: [], settings: null, defaultId: '', migrated: false };
   let raw = {};
   try {
+    // 先只读设置：「本机保存令牌」的开关决定下面读清单时写的快照带不带令牌。
+    // 挤在一批里读的话，第一次快照会先把令牌写进本机，开关等于没关。
+    const first = await db.readMany([KEY_SETTINGS]);
+    applySecretPolicy(db, first.values?.[KEY_SETTINGS] || null, {
+      flag: 'saveToken',
+      fields: ['token'],
+    });
     const { values } = await db.readMany([KEY_SERVERS, KEY_SETTINGS, KEY_CONN]);
     raw = values || {};
   } catch {
@@ -112,7 +120,9 @@ export async function readConfig(db) {
  * 返回 writeMany 的结果，synced=false 表示当前是公开模式（只写进了本机）。
  */
 export async function writeConfig(db, { servers, settings, widgetId, cardServerId } = {}) {
-  if (!db?.writeMany) return { synced: false };
+  if (!db?.writeMany) return { synced: false, local: false, reason: 'unavailable' };
+  // 这次保存本身也要遵守开关，否则本机会留一份带令牌的
+  if (settings) applySecretPolicy(db, settings, { flag: 'saveToken', fields: ['token'] });
   const payload = { [KEY_SERVERS]: servers };
   if (settings) payload[KEY_SETTINGS] = settings;
   if (widgetId) payload[widgetKey(widgetId)] = { serverId: cardServerId || '' };

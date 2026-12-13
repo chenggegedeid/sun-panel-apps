@@ -975,14 +975,18 @@ export class GatelyMain extends SunPanelPageElement {
       return html`<div class="wrap"><div class="blank">载入中…</div></div>`;
     }
     if (!this.store?.configured) {
+      // 地址在、令牌不在：设置里关掉了「本机保存令牌」，公开模式读不到，说清楚怎么补
+      const sv = this.store?.server;
+      const noToken = !!sv?.host && !sv?.token;
+      const hint = noToken
+        ? '设置里关掉了「把 API 令牌存进这台浏览器」，未登录访问时带不上令牌。到设置里补填一次，或重新打开那个开关。'
+        : '到导航页这个应用的设置里填 Gately 管理地址与 API 令牌，这里就会显示网关概览。';
       return html`<div class="wrap">
         <div class="hdr">
           <div class="hid">${logo(30)}<div class="hmeta"><div class="hname">Gately 网关</div>
-            <div class="hsub"><span>还没有配置管理地址与令牌</span></div></div></div>
+            <div class="hsub"><span>${noToken ? '这台设备没有存 API 令牌' : '还没有配置管理地址与令牌'}</span></div></div></div>
         </div>
-        <div class="blank">
-          到导航页这个应用的设置里填 Gately 管理地址与 API 令牌，这里就会显示网关概览。
-        </div>
+        <div class="blank">${hint}</div>
       </div>`;
     }
 

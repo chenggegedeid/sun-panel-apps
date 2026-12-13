@@ -20,6 +20,8 @@
  * ----
  * 公开模式属于访客身份，为了不把服务器账号密码暴露给所有访客，
  * 配置只落在当前这台浏览器的 localStorage，不写进面板数据库，也不跨设备同步。
+ * 用户可以在设置里关掉「本机保存密码 / 令牌」：写本机前用 stripKeys 清空敏感字段，
+ * 云端照旧存完整的，公开模式则提示重新填一次。
  *
  * 稳定性
  * ------
@@ -27,10 +29,56 @@
  * 单个键读不到不影响其它键。
  */
 
-/** 未登录类错误：识别到之后本页面不再请求云端 */
+/**
+ * 未登录类错误：识别到之后本页面不再请求云端
+ *
+ * 面板公开模式下数据节点可能报两种错误：
+ *   1. 前端拦截：`[MicroAppApi] not logged in yet`（见反馈截图）
+ *   2. 服务端拒绝：`SpDataNodeError`，`code` 为 `NO_PERMISSION`，文案只有
+ *      message 里带 permission 字样，或压根没有文案只有 code
+ * 只认第一种的话，遇到第二种会退不回本机 —— 又是「配置空空 + 保存报错」。
+ * 所以文案和 `code` / `name` 一起看。
+ */
 function isAuthError(e) {
-  const msg = String((e && (e.message || e.msg || e.error)) || e || '');
-  return /not\s*logged\s*in|未登录|unauthorized|401/i.test(msg);
+  const msg = String(
+    (e && (e.message || e.msg || e.error || e.code || e.name)) || e || '',
+  );
+  return /not\s*logged\s*in|未登录|unauthorized|forbidden|401|403|no_?permission|permission|denied|无权限|权限不足/i.test(
+    msg,
+  );
+}
+
+/**
+ * 生成一个「写本机时抹掉某些字段」的过滤器
+ *
+ * 公开模式要能直接用，就必然要把密码 / 令牌留在本机；用户如果觉得不合适，
+ * 可以关掉「在本机保存」，这时写本机前把敏感字段清空，云端照旧存全的。
+ * @param {string[]} keys 需要清空的字段名
+ */
+export function stripKeys(keys) {
+  const drop = new Set(keys);
+  const clean = (v) => {
+    if (!v || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map(clean);
+    const out = {};
+    for (const k of Object.keys(v)) out[k] = drop.has(k) ? '' : v[k];
+    return out;
+  };
+  return (key, value) => clean(value);
+}
+
+/**
+ * 按配置里的开关决定要不要在本机保存敏感字段
+ * @param {object} db createStore 的返回值
+ * @param {object|null} settings 配置（含开关）
+ * @param {{ flag?: string, fields?: string[] }} opts flag 开关字段名，fields 敏感字段名
+ * @returns {boolean} 是否在本机保存
+ */
+export function applySecretPolicy(db, settings, { flag = 'saveSecret', fields = [] } = {}) {
+  // 没设置过就按「保存」处理：不写这一条会让公开模式直接不可用
+  const keep = settings == null ? true : settings[flag] !== false;
+  db?.setLocalFilter?.(keep ? null : stripKeys(fields));
+  return keep;
 }
 
 function ls() {
@@ -50,6 +98,8 @@ export function createStore(spCtx, { node, prefix }) {
   const role = typeof spCtx?.role === 'number' ? spCtx.role : null;
   // true：公开模式；false：登录态；null：老面板没给 role，还不知道
   let guest = role === null ? null : role === 0;
+  // 写本机前的过滤器：null 表示原样写（默认）
+  let localFilter = null;
 
   const lsKey = (k) => `${prefix}${k}`;
 
@@ -68,8 +118,16 @@ export function createStore(spCtx, { node, prefix }) {
   function localSet(k, value) {
     const s = ls();
     if (!s) return false;
+    let v = value;
+    if (typeof localFilter === 'function') {
+      try {
+        v = localFilter(k, value);
+      } catch {
+        v = value;
+      }
+    }
     try {
-      s.setItem(lsKey(k), JSON.stringify(value));
+      s.setItem(lsKey(k), JSON.stringify(v));
       return true;
     } catch {
       /* 隐私模式 / 配额满：当作没有本机存储 */
@@ -193,7 +251,14 @@ export function createStore(spCtx, { node, prefix }) {
   /**
    * 批量写：先本机（快照），再按身份决定是否写云端。
    * 不抛错——公开模式写不进云端是正常结果，交给调用方决定文案。
-   * @returns {Promise<{ synced: boolean, local: boolean }>}
+   *
+   * reason 说明：
+   *   'ok'          云端也写进去了
+   *   'guest'       当前是公开模式（或已被判定为未登录），只写了本机
+   *   'unavailable' 面板没有提供数据节点 API，只写了本机
+   *   'error'       云端写入出错（网络 / 服务端），只写了本机，可以重试
+   *   'empty'       没有要写的内容
+   * @returns {Promise<{ synced: boolean, local: boolean, reason: string }>}
    */
   async function writeMany(items) {
     const entries = Object.entries(items || {});
@@ -202,10 +267,12 @@ export function createStore(spCtx, { node, prefix }) {
       if (!localSet(k, v)) local = false;
     }
 
-    if (guest === true || !dn || !entries.length) {
+    if (!entries.length) return { synced: false, local, reason: 'empty' };
+    if (guest === true) {
       // 公开模式：本机写完就算成功，界面提示「已保存到本机」
-      return { synced: false, local };
+      return { synced: false, local, reason: 'guest' };
     }
+    if (!dn) return { synced: false, local, reason: 'unavailable' };
 
     const payload = Object.fromEntries(entries);
     try {
@@ -217,10 +284,14 @@ export function createStore(spCtx, { node, prefix }) {
         throw new Error('dataNode unavailable');
       }
       guest = false;
-      return { synced: true, local };
+      return { synced: true, local, reason: 'ok' };
     } catch (e) {
-      if (isAuthError(e)) guest = true;
-      return { synced: false, local };
+      if (isAuthError(e)) {
+        guest = true;
+        return { synced: false, local, reason: 'guest' };
+      }
+      // 不是未登录：云端真的错了，提示用户稍后重试，别说成「公开模式」
+      return { synced: false, local, reason: 'error' };
     }
   }
 
@@ -248,6 +319,10 @@ export function createStore(spCtx, { node, prefix }) {
     write,
     writeMany,
     remove,
+    /** 设置「写本机前」的过滤器（传 null 取消），用于实现「本机不保存密码」 */
+    setLocalFilter(fn) {
+      localFilter = typeof fn === 'function' ? fn : null;
+    },
     /** 当前是否访客模式（公开访问） */
     get guest() {
       return guest === true;

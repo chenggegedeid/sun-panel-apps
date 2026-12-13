@@ -42,6 +42,7 @@ export class GatelyConfig extends SunPanelPageElement {
     migrated: { state: true },
     tests: { state: true },
     tokenOpen: { state: true },
+    saveToken: { state: true },
     pendingDel: { state: true },
     diag: { state: true },
   };
@@ -53,6 +54,8 @@ export class GatelyConfig extends SunPanelPageElement {
     this.tests = {};
     // 令牌明文显示的 id 集合
     this.tokenOpen = {};
+    // 令牌要不要留在本机（公开模式读配置的前提）
+    this.saveToken = true;
     this.widgetId = '';
     this.cardServerId = '';
     this.defaultServerId = '';
@@ -96,6 +99,8 @@ export class GatelyConfig extends SunPanelPageElement {
       this.migrated = conf.migrated;
       this.defaultServerId = conf.defaultId;
       if (conf.settings) {
+        // 直接读原始字段：resolveConfig 只保留外观相关的键
+        this.saveToken = conf.settings.saveToken !== false;
         const c = resolveConfig(conf.settings);
         this.title = c.title || '';
         this.metrics = c.metrics.slice();
@@ -287,6 +292,8 @@ export class GatelyConfig extends SunPanelPageElement {
       accent: this.accent,
       refresh: Number(this.interval) || 15,
       defaultServerId: defaultId,
+      // 关掉之后，写本机前会把令牌清空（云端照旧存完整的）
+      saveToken: this.saveToken !== false,
     };
     try {
       const cardId = list.some((s) => s.id === this.cardServerId) ? String(this.cardServerId) : '';
@@ -308,7 +315,17 @@ export class GatelyConfig extends SunPanelPageElement {
         merged > 0
           ? `已保存 ${list.length} 台（${merged} 台地址重复，已合并）`
           : `已保存 ${list.length} 台，卡片会立刻按新配置刷新`;
-      this._say(res.synced ? base : `${base}｜当前是公开模式，只存在这台设备`, 'ok');
+      const where = res.synced
+        ? base
+        : res.reason === 'error'
+          ? `${base}｜已存到本机，但账号数据没同步上，稍后再点一次保存`
+          : res.reason === 'unavailable'
+            ? `${base}｜已存到本机（面板不支持数据节点）`
+            : `${base}｜当前是公开模式，只存在这台设备`;
+      this._say(
+        this.saveToken === false ? `${where}（本机不留令牌）` : where,
+        'ok',
+      );
     } catch (e) {
       this._say(`保存失败：${e?.message || e}`, 'err');
     }
@@ -647,6 +664,22 @@ export class GatelyConfig extends SunPanelPageElement {
               </div>`,
   )}
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>本机保存</h2><span class="hint">公开模式（未登录）要用到它</span></div>
+          <label class="mcheck">
+            <input
+              type="checkbox"
+              .checked=${this.saveToken}
+              @change=${(e) => (this.saveToken = e.target.checked)}
+            />
+            <span>把 API 令牌存进这台浏览器</span>
+          </label>
+          <span class="fhint">
+            面板不允许未登录时读账号数据，公开模式只能靠这台浏览器里的配置，所以要放一份令牌。
+            关掉后，公开模式下卡片会提示「令牌未保存」，需要在设置里重填一次才能看状态。公共电脑建议关掉。
+          </span>
         </div>
 
         <div class="foot">

@@ -318,10 +318,13 @@ export class GatelyWidget extends SunPanelWidgetElement {
   }
 
   _empty() {
+    // 有地址没令牌：多半是设置里关掉了「本机保存令牌」，别让用户以为配置丢了
+    const s = this.store?.server;
+    const noToken = !!s?.host && !s?.token;
     return html`
       <div class="empty" @click=${() => this._openConfig()}>
         <span class="etitle">${this.serverName || 'Gately 网关'}</span>
-        <span class="ehint">点这里填管理地址与 API 令牌</span>
+        <span class="ehint">${noToken ? '本机没存令牌，点这里补填' : '点这里填管理地址与 API 令牌'}</span>
       </div>
     `;
   }
