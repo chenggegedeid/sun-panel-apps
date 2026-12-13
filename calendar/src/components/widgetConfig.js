@@ -206,6 +206,11 @@ export class WidgetConfig extends SunPanelPageElement {
       let msg;
       if (saveResult.synced) {
         msg = widgetSaved ? '已保存' : '已保存（外观存在应用数据里）';
+      } else if (saveResult.reason === 'error') {
+        // 登录着但云端写失败：别说成公开模式，否则用户以为换设备也能看到
+        msg = '已保存到本机，账号数据没同步上，稍后再点一次保存';
+      } else if (saveResult.reason === 'unavailable') {
+        msg = '已保存到本机（面板不支持数据节点，换设备看不到）';
       } else {
         msg = '已保存到本机（公开模式不写账号数据，换设备需重设）';
       }
